@@ -394,10 +394,11 @@ export class TuiMainScreen extends TuiBase implements TUI {
 				output.append(line);
 				if (!isImage) output.append(SEGMENT_RESET);
 			}
-			output.append("\x1b[?2026l"); // End synchronized output
-			output.flush();
 			this.cursorRow = Math.max(0, newLines.length - 1);
 			this.hardwareCursorRow = this.cursorRow;
+			output.append(this.moveHardwareCursor(cursorPos, newLines.length));
+			output.append("\x1b[?2026l"); // End synchronized output
+			output.flush();
 			// Reset max lines when clearing, otherwise track growth
 			if (clear) {
 				this.maxLinesRendered = newLines.length;
@@ -406,7 +407,6 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			}
 			const bufferLength = Math.max(height, newLines.length);
 			this.previousViewportTop = Math.max(0, bufferLength - height);
-			this.positionHardwareCursor(cursorPos, newLines.length);
 			this.commitFrame(frame);
 			this.previousWidth = width;
 			this.previousHeight = height;
@@ -484,7 +484,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 
 		// No changes - but still need to update hardware cursor position if it moved
 		if (firstChanged === -1) {
-			this.positionHardwareCursor(cursorPos, newLines.length);
+			this.terminal.write(this.moveHardwareCursor(cursorPos, newLines.length));
 			// Same content, but rows made again this frame are new string objects: keep them for the next frame's reuse.
 			this.commitFrame(frame);
 			this.previousViewportTop = prevViewportTop;
@@ -528,12 +528,12 @@ export class TuiMainScreen extends TuiBase implements TUI {
 				if (moveBack > 0) {
 					output.append(`\x1b[${moveBack}A`);
 				}
-				output.append("\x1b[?2026l");
-				output.flush();
 				this.cursorRow = targetRow;
 				this.hardwareCursorRow = targetRow;
+				output.append(this.moveHardwareCursor(cursorPos, newLines.length));
+				output.append("\x1b[?2026l");
+				output.flush();
 			}
-			this.positionHardwareCursor(cursorPos, newLines.length);
 			this.commitFrame(frame);
 			this.previousWidth = width;
 			this.previousHeight = height;
@@ -665,6 +665,11 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			output.append(`\x1b[${extraLines}A`);
 		}
 
+		// cursorRow tracks end of content (for viewport calculation)
+		// hardwareCursorRow tracks actual terminal cursor position (for movement)
+		this.cursorRow = Math.max(0, newLines.length - 1);
+		this.hardwareCursorRow = finalCursorRow;
+		output.append(this.moveHardwareCursor(cursorPos, newLines.length));
 		output.append("\x1b[?2026l"); // End synchronized output
 
 		if (process.env.PI_TUI_DEBUG === "1") {
@@ -698,17 +703,9 @@ export class TuiMainScreen extends TuiBase implements TUI {
 
 		output.flush();
 
-		// Track cursor position for next render
-		// cursorRow tracks end of content (for viewport calculation)
-		// hardwareCursorRow tracks actual terminal cursor position (for movement)
-		this.cursorRow = Math.max(0, newLines.length - 1);
-		this.hardwareCursorRow = finalCursorRow;
 		// Track terminal's working area (grows but doesn't shrink unless cleared)
 		this.maxLinesRendered = Math.max(this.maxLinesRendered, newLines.length);
 		this.previousViewportTop = Math.max(prevViewportTop, finalCursorRow - height + 1);
-
-		// Position hardware cursor for IME
-		this.positionHardwareCursor(cursorPos, newLines.length);
 
 		this.commitFrame(frame);
 		this.previousWidth = width;
@@ -716,15 +713,14 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	}
 
 	/**
-	 * Position the hardware cursor for IME candidate window.
+	 * Move the hardware cursor from `hardwareCursorRow` to the focused component's cursor, where terminals also place
+	 * the IME candidate window, and show or hide it. Returns the escape sequences instead of writing them: a frame must
+	 * send them before it ends synchronized output, or the terminal may paint the cursor at the end of the last drawn line.
 	 * @param cursorPos The cursor position extracted from rendered output, or null
 	 * @param totalLines Total number of rendered lines
 	 */
-	private positionHardwareCursor(cursorPos: { row: number; col: number } | null, totalLines: number): void {
-		if (!cursorPos || totalLines <= 0) {
-			this.terminal.hideCursor();
-			return;
-		}
+	private moveHardwareCursor(cursorPos: { row: number; col: number } | null, totalLines: number): string {
+		if (!cursorPos || totalLines <= 0) return "\x1b[?25l";
 
 		// Clamp cursor position to valid range
 		const targetRow = Math.max(0, Math.min(cursorPos.row, totalLines - 1));
@@ -741,15 +737,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		// Move to absolute column (1-indexed)
 		buffer += `\x1b[${targetCol + 1}G`;
 
-		if (buffer) {
-			this.terminal.write(buffer);
-		}
-
 		this.hardwareCursorRow = targetRow;
-		if (this.getShowHardwareCursor()) {
-			this.terminal.showCursor();
-		} else {
-			this.terminal.hideCursor();
-		}
+		return buffer + (this.getShowHardwareCursor() ? "\x1b[?25h" : "\x1b[?25l");
 	}
 }

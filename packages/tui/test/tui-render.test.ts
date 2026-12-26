@@ -344,7 +344,7 @@ describe("TUI bounded render output", () => {
 		);
 		assert.strictEqual(
 			terminal.writes.join(""),
-			`\x1b[?2026h${kittyLine}\r\n${kittyLine}\x1b[?2026l`,
+			`\x1b[?2026h${kittyLine}\r\n${kittyLine}\x1b[?25l\x1b[?2026l`,
 			"chunking must preserve the synchronized render output",
 		);
 	});
@@ -369,6 +369,48 @@ describe("TUI bounded render output", () => {
 		assert.ok(output.endsWith("\x1b[?2026l"));
 		assert.ok(!output.includes("\x1b[2J"), "the update should stay on the differential render path");
 	});
+});
+
+// https://github.com/earendil-works/pi/issues/9339
+describe("TUI hardware cursor in synchronized output", () => {
+	for (const { name, before, after, cursorMove } of [
+		{
+			name: "a changed line above the cursor",
+			before: ["Working 1", "border", `ab${CURSOR_MARKER}`],
+			after: ["Working 2", "border", `ab${CURSOR_MARKER}`],
+			cursorMove: "\x1b[2B\x1b[3G",
+		},
+		{
+			name: "a changed cursor line",
+			before: ["Working 1", `a${CURSOR_MARKER} `],
+			after: ["Working 1", `ab${CURSOR_MARKER}`],
+			cursorMove: "\x1b[3G",
+		},
+		{
+			name: "removed lines below the cursor",
+			before: [`ab${CURSOR_MARKER}`, "border", "item"],
+			after: [`ab${CURSOR_MARKER}`, "border"],
+			cursorMove: "\x1b[1A\x1b[3G",
+		},
+	]) {
+		it(`returns the cursor before the frame ends: ${name}`, () => {
+			const terminal = new BoundedWriteTerminal();
+			const tui = new TuiMainScreen(terminal, true);
+			const component = new TestComponent();
+			tui.addChild(component);
+			component.lines = before;
+			tui.renderNow();
+			assert.ok(terminal.writes.join("").endsWith("\x1b[?25h\x1b[?2026l"), "full render");
+
+			terminal.writes.length = 0;
+			component.lines = after;
+			tui.renderNow();
+			const output = terminal.writes.join("");
+			assert.ok(output.startsWith("\x1b[?2026h"));
+			assert.ok(output.endsWith(`${cursorMove}\x1b[?25h\x1b[?2026l`), JSON.stringify(output));
+			assert.ok(!output.includes("\x1b[2J"), "the update should stay on the differential render path");
+		});
+	}
 });
 
 describe("TUI OSC 133 markers", () => {
@@ -1461,7 +1503,7 @@ describe("TUI fake cursor", () => {
 		tui.start();
 		await terminal.waitForRender();
 		assert.ok(!terminal.getWrites().includes("\x1b[7m"));
-		assert.ok(terminal.getWrites().endsWith("\x1b[3G"));
+		assert.ok(terminal.getWrites().endsWith("\x1b[3G\x1b[?25h\x1b[?2026l"));
 		tui.stop();
 	});
 
@@ -1482,7 +1524,7 @@ describe("TUI fake cursor", () => {
 			assert.ok(writes.includes("XXX"));
 			assert.strictEqual(writes.includes("\x1b[7md"), !showHardwareCursor);
 			// The hardware cursor is positioned at column 4 in both modes
-			assert.ok(writes.endsWith("\x1b[4G"));
+			assert.ok(writes.endsWith(`\x1b[4G\x1b[?25${showHardwareCursor ? "h" : "l"}\x1b[?2026l`));
 			tui.stop();
 		}
 	});
